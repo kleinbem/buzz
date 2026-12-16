@@ -48,7 +48,9 @@ Read once at startup.
 | `BUZZ_RELAY_PRIVATE_KEY` | secret | Relay signing key; a random key is generated when unset. |
 | `BUZZ_UDS_PATH` | `not set` | Also listen on this Unix domain socket. |
 | `BUZZ_HEALTH_PORT` | `8080` | Health check port. |
+| `BUZZ_HEALTH_BIND_ADDR` | `0.0.0.0` | Health check listener interface (127.0.0.1, ::1, ...); the port is BUZZ_HEALTH_PORT. |
 | `BUZZ_METRICS_PORT` | `9102` | Prometheus metrics port. |
+| `BUZZ_METRICS_BIND_ADDR` | `0.0.0.0` | Prometheus metrics listener interface; the port is BUZZ_METRICS_PORT. |
 | `BUZZ_DRAIN_JITTER_MS` | `0` | Spread connection closes on drain over this many ms (capped); 0 is off. |
 | `BUZZ_MULTI_COMMUNITY_RELAY` | `true` | Serve many communities by host; false serves only RELAY_URL's host. |
 | `BUZZ_HUDDLE_AUDIO_AVAILABLE` | `true` | Advertise huddle audio; set false on horizontally scaled relays. |
