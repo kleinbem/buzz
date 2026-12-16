@@ -225,9 +225,18 @@ pub struct Config {
     /// Optional Unix Domain Socket path. When set, the relay also listens on this
     /// UDS for traffic (e.g. service mesh sidecar). Health probes still use TCP.
     pub uds_path: Option<String>,
-    /// TCP port for the health-only router (`/_liveness`, `/_readiness`, `/_status`).
+    /// Address the health-only router binds to (`/_liveness`, `/_readiness`, `/_status`).
     /// Separate from the app router so K8s probes bypass Istio and auth middleware.
+    /// The port comes from [`Config::health_port`]; the interface is configurable
+    /// so a bare-metal or VPS host can keep the probe off the public interface.
+    pub health_bind_addr: SocketAddr,
+    /// TCP port for the health-only router (`/_liveness`, `/_readiness`, `/_status`).
     pub health_port: u16,
+    /// Address the Prometheus metrics exporter binds to (`GET /metrics`).
+    /// The port comes from [`Config::metrics_port`]; the interface is configurable
+    /// because the exporter publishes per-community figures and auth failure
+    /// counts that an operator would not expect to be publicly reachable.
+    pub metrics_bind_addr: SocketAddr,
     /// TCP port for the Prometheus metrics exporter (`GET /metrics`).
     pub metrics_port: u16,
     /// Interval between read-only partition catalog audits.
@@ -881,6 +890,11 @@ impl Config {
             .map(Cow::into_owned);
         let health_port = env.get(&settings::HEALTH_PORT).map_err(get)?;
         let metrics_port = env.get(&settings::METRICS_PORT).map_err(get)?;
+        // The interface comes from *_BIND_ADDR, the port from *_PORT.
+        let health_bind_addr =
+            SocketAddr::new(env.get(&settings::HEALTH_BIND_ADDR).map_err(get)?, health_port);
+        let metrics_bind_addr =
+            SocketAddr::new(env.get(&settings::METRICS_BIND_ADDR).map_err(get)?, metrics_port);
 
         // Catalog-only and cheap, but clamp operator mistakes away from a hot
         // loop or a multi-day observability gap.
@@ -1137,7 +1151,9 @@ impl Config {
             cors_origins,
             relay_private_key,
             uds_path,
+            health_bind_addr,
             health_port,
+            metrics_bind_addr,
             metrics_port,
             partition_audit_interval,
             partition_manager_create_enabled,
@@ -3194,6 +3210,73 @@ mod tests {
             Config::from_snapshot(&snapshot(&[("BUZZ_BIND_ADDR", "not-an-addr")])),
             Err(ConfigError::InvalidBindAddr(_))
         ));
+    }
+
+    #[test]
+    fn health_and_metrics_listeners_default_to_every_interface() {
+        let config = Config::from_snapshot(&snapshot(&[])).expect("config");
+        assert_eq!(
+            config.health_bind_addr,
+            SocketAddr::from(([0, 0, 0, 0], config.health_port)),
+            "health listener default must stay 0.0.0.0 on the configured port"
+        );
+        assert_eq!(
+            config.metrics_bind_addr,
+            SocketAddr::from(([0, 0, 0, 0], config.metrics_port)),
+            "metrics listener default must stay 0.0.0.0 on the configured port"
+        );
+    }
+
+    #[test]
+    fn health_and_metrics_bind_addrs_restrict_the_interface_and_keep_the_port() {
+        let config = Config::from_snapshot(&snapshot(&[
+            ("BUZZ_HEALTH_BIND_ADDR", "127.0.0.1"),
+            ("BUZZ_METRICS_BIND_ADDR", " 127.0.0.1 "),
+            ("BUZZ_HEALTH_PORT", "18080"),
+            ("BUZZ_METRICS_PORT", "19102"),
+        ]))
+        .expect("config");
+        assert_eq!(
+            config.health_bind_addr,
+            "127.0.0.1:18080"
+                .parse::<SocketAddr>()
+                .expect("valid address"),
+            "the interface must come from BUZZ_HEALTH_BIND_ADDR and the port from BUZZ_HEALTH_PORT"
+        );
+        assert_eq!(
+            config.metrics_bind_addr,
+            "127.0.0.1:19102".parse::<SocketAddr>().expect("valid address"),
+            "the interface must come from BUZZ_METRICS_BIND_ADDR and the port from BUZZ_METRICS_PORT"
+        );
+    }
+
+    #[test]
+    fn health_bind_addr_accepts_ipv6_loopback() {
+        let config = Config::from_snapshot(&snapshot(&[("BUZZ_HEALTH_BIND_ADDR", "::1")]))
+            .expect("config");
+        assert!(config.health_bind_addr.is_ipv6());
+        assert_eq!(config.health_bind_addr.ip().to_string(), "::1");
+    }
+
+    /// An operator who asked for a restricted interface and got a silent
+    /// wildcard fallback has been handed the exact exposure they were trying to
+    /// close, so an unparseable value must stop startup instead.
+    #[test]
+    fn unparseable_listener_bind_addr_is_a_startup_error_not_a_wildcard_fallback() {
+        for (name, bad) in [
+            ("BUZZ_HEALTH_BIND_ADDR", "localhost"),
+            ("BUZZ_METRICS_BIND_ADDR", "127.0.0.1:9102"),
+        ] {
+            match Config::from_snapshot(&snapshot(&[(name, bad)])) {
+                Err(ConfigError::InvalidValue(message)) => {
+                    assert!(
+                        message.contains(name),
+                        "error must name {name}, got: {message}"
+                    );
+                }
+                other => panic!("{name}={bad} must be a startup error, got: {other:?}"),
+            }
+        }
     }
 
     #[test]

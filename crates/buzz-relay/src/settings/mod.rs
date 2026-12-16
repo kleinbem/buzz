@@ -29,7 +29,7 @@ pub mod provider;
 pub mod registry;
 
 use std::borrow::Cow;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use registry::parse::{exact, positive, positive_trimmed, trimmed};
 use registry::{
@@ -309,6 +309,33 @@ pub static METRICS_PORT: Startup<u16> = startup(
     SERVER,
     Parse::Lenient(9102, exact),
     "Prometheus metrics port.",
+);
+/// The health and metrics listeners keep their `*_PORT` variables, so their
+/// `*_BIND_ADDR` variables carry only the interface. An unparseable value is a
+/// startup error, never a silent fallback to `0.0.0.0`.
+fn listener_interface(name: &str, raw: &str) -> Result<IpAddr, String> {
+    raw.trim().parse().map_err(|e| {
+        format!(
+            "invalid {name}: {e} (expected an IP address such as 127.0.0.1 or 0.0.0.0; \
+             the port comes from the matching *_PORT variable)"
+        )
+    })
+}
+pub static HEALTH_BIND_ADDR: Startup<IpAddr> = startup(
+    "BUZZ_HEALTH_BIND_ADDR",
+    SERVER,
+    Parse::Strict(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |raw| {
+        listener_interface("BUZZ_HEALTH_BIND_ADDR", raw)
+    }),
+    "Health check listener interface (127.0.0.1, ::1, ...); the port is BUZZ_HEALTH_PORT.",
+);
+pub static METRICS_BIND_ADDR: Startup<IpAddr> = startup(
+    "BUZZ_METRICS_BIND_ADDR",
+    SERVER,
+    Parse::Strict(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |raw| {
+        listener_interface("BUZZ_METRICS_BIND_ADDR", raw)
+    }),
+    "Prometheus metrics listener interface; the port is BUZZ_METRICS_PORT.",
 );
 pub static DRAIN_JITTER_MS: Startup<u64> = startup(
     "BUZZ_DRAIN_JITTER_MS",
@@ -1762,7 +1789,9 @@ static STARTUP: &[&dyn StartupSetting] = &[
     &RELAY_PRIVATE_KEY,
     &UDS_PATH,
     &HEALTH_PORT,
+    &HEALTH_BIND_ADDR,
     &METRICS_PORT,
+    &METRICS_BIND_ADDR,
     &DRAIN_JITTER_MS,
     &MULTI_COMMUNITY_RELAY,
     &HUDDLE_AUDIO_AVAILABLE,
